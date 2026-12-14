@@ -1,0 +1,8 @@
+rules:
+  - name: Custom Test API Token
+    id: custom.test.api_token
+    pattern: '(?i)(?:api_key|api_token|secret_token)\s*[:=]\s*["\x27]([A-Za-z0-9_\-]{16,64})["\x27]'
+    min_entropy: 3.0
+    confidence: medium
+    examples:
+      - 'api_token = "test_token_98a7bc65de43f210"'

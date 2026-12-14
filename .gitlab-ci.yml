@@ -1,0 +1,123 @@
+stages:
+  - build
+  - secret_scan
+  - sast
+  - sbom_sca
+  - test
+  - deploy
+
+variables:
+  GIT_STRATEGY: clone
+
+build_app:
+  stage: build
+  image: alpine:3.20
+  script:
+    - echo "Building application artifacts..."
+    - mkdir -p dist && echo "build-ok" > dist/app.txt
+  artifacts:
+    paths:
+      - dist/
+
+# 1. Secret Scanning (Kingfisher + full Git history + DefectDojo Reimport)
+kingfisher_secret_scan:
+  stage: secret_scan
+  image: ghcr.io/mongodb/kingfisher:latest
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - set +e
+    - kingfisher scan . --git-history full --rules-path security/kingfisher-custom-rules.yml --no-validate --format json --output kingfisher-report.json
+    - SCAN_EXIT=$?
+    - set -e
+    - chmod +x scripts/upload_to_defectdojo.sh
+    - ./scripts/upload_to_defectdojo.sh "Kingfisher Scan" "kingfisher-report.json" "${DD_ENGAGEMENT_SECRETS}" || true
+    - |
+      if [ "$SCAN_EXIT" -ne 0 ]; then
+        echo "Secrets detected in repository or Git history! Blocking deploy."
+        exit "$SCAN_EXIT"
+      fi
+  artifacts:
+    when: always
+    paths:
+      - kingfisher-report.json
+
+# 2. SAST (OpenGrep + DefectDojo Reimport)
+opengrep_sast:
+  stage: sast
+  image: alpine:3.20
+  before_script:
+    - apk add --no-cache curl bash
+    - curl -fsSL https://raw.githubusercontent.com/opengrep/opengrep/main/install.sh | bash
+    - export PATH="$HOME/.opengrep/cli/latest:$PATH"
+  script:
+    - opengrep scan --config auto --json --output opengrep-report.json .
+    - chmod +x scripts/upload_to_defectdojo.sh
+    - ./scripts/upload_to_defectdojo.sh "Opengrep Scan" "opengrep-report.json" "${DD_ENGAGEMENT_SAST}"
+  artifacts:
+    when: always
+    paths:
+      - opengrep-report.json
+
+# 3. SAST (SonarQube Community)
+sonarqube_sast:
+  stage: sast
+  image: sonarsource/sonar-scanner-cli:latest
+  variables:
+    SONAR_USER_HOME: "${CI_PROJECT_DIR}/.sonar"
+  script:
+    - sonar-scanner -Dsonar.projectKey="${CI_PROJECT_NAME}" -Dsonar.sources=. -Dsonar.host.url="${SONAR_HOST_URL}" -Dsonar.token="${SONAR_TOKEN}"
+  allow_failure: true
+
+# 4. SBOM Generation (Syft) + SCA (OWASP Dependency-Track)
+sbom_and_sca:
+  stage: sbom_sca
+  image: alpine:3.20
+  before_script:
+    - apk add --no-cache curl bash jq
+    - curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin
+  script:
+    - syft dir:. -o cyclonedx-json=sbom.cdx.json
+    - |
+      UPLOAD_RESP=$(curl -fsS -X POST "${DTRACK_URL}/api/v1/bom" \
+        -H "X-Api-Key: ${DTRACK_API_KEY}" \
+        -F "project=${DTRACK_PROJECT_UUID}" \
+        -F "bom=@sbom.cdx.json")
+      TOKEN=$(echo "$UPLOAD_RESP" | jq -r '.token')
+      echo "Waiting for Dependency-Track analysis (token: $TOKEN)..."
+      for i in $(seq 1 30); do
+        PROCESSING=$(curl -fsS "${DTRACK_URL}/api/v1/event/token/${TOKEN}" \
+          -H "X-Api-Key: ${DTRACK_API_KEY}" | jq -r '.processing')
+        [ "$PROCESSING" = "false" ] && break
+        sleep 2
+      done
+    - |
+      curl -fsS "${DTRACK_URL}/api/v1/finding/project/${DTRACK_PROJECT_UUID}/export" \
+        -H "X-Api-Key: ${DTRACK_API_KEY}" -o dtrack-findings.json
+    - chmod +x scripts/upload_to_defectdojo.sh
+    - ./scripts/upload_to_defectdojo.sh "Dependency Track Finding Packaging Format (FPF) Export" "dtrack-findings.json" "${DD_ENGAGEMENT_SCA}"
+  artifacts:
+    when: always
+    paths:
+      - sbom.cdx.json
+      - dtrack-findings.json
+
+unit_tests:
+  stage: test
+  image: alpine:3.20
+  script:
+    - echo "Running application tests..."
+
+deploy_staging:
+  stage: deploy
+  image: alpine:3.20
+  needs:
+    - build_app
+    - kingfisher_secret_scan
+    - opengrep_sast
+    - sbom_and_sca
+    - unit_tests
+  script:
+    - echo "All security gates passed. Deploying to staging..."
+  only:
+    - main

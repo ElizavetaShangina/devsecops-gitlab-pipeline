@@ -1,0 +1,10 @@
+.env
+infra/**/config/
+infra/**/logs/
+infra/**/data/
+infra/**/runner-config/
+infra/**/sonar-data/
+infra/**/sonar-extensions/
+infra/**/sonar-logs/
+*.json
+*.sarif

@@ -1,0 +1,62 @@
+networks:
+  gitlab-net:
+    driver: bridge
+    name: gitlab-network
+
+services:
+  gitlab:
+    image: gitlab/gitlab-ce:latest
+    container_name: gitlab-server
+    restart: always
+    hostname: 'gitlab.local'
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://${HOST_IP:-localhost}:8929'
+        letsencrypt['enable'] = false
+        nginx['listen_port'] = 80
+        nginx['listen_https'] = false
+        nginx['proxy_set_headers'] = { "X-Forwarded-Proto" => "https", "X-Forwarded-Ssl" => "on" }
+        nginx['hsts_max_age'] = 0
+        puma['worker_processes'] = 2
+        puma['min_threads'] = 1
+        puma['max_threads'] = 4
+        sidekiq['concurrency'] = 5
+        prometheus_monitoring['enable'] = false
+        gitlab_rails['gitlab_shell_ssh_port'] = 2222
+    ports:
+      - '8929:80'
+      - '2222:22'
+    volumes:
+      - './config:/etc/gitlab'
+      - './logs:/var/log/gitlab'
+      - './data:/var/opt/gitlab'
+    networks:
+      - gitlab-net
+    shm_size: '256m'
+
+  gitlab-runner:
+    image: gitlab/gitlab-runner:latest
+    container_name: gitlab-runner
+    restart: always
+    depends_on:
+      - gitlab
+    volumes:
+      - './runner-config:/etc/gitlab-runner'
+      - '/var/run/docker.sock:/var/run/docker.sock'
+    networks:
+      - gitlab-net
+
+  sonarqube:
+    image: sonarqube:lts-community
+    container_name: sonarqube-server
+    restart: always
+    ports:
+      - '9000:9000'
+    networks:
+      - gitlab-net
+    environment:
+      - SONAR_ES_BOOTSTRAP_CHECKS_DISABLE=true
+    volumes:
+      - './sonar-data:/opt/sonarqube/data'
+      - './sonar-extensions:/opt/sonarqube/extensions'
+      - './sonar-logs:/opt/sonarqube/logs'

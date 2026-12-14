@@ -1,0 +1,26 @@
+volumes:
+  dependency-track:
+
+services:
+  dtrack-apiserver:
+    image: dependencytrack/apiserver:latest
+    container_name: dtrack-apiserver
+    environment:
+      - JAVA_OPTIONS=-Xmx2g
+      - ALPINE_WORKER_POOL_SIZE=4
+    volumes:
+      - dependency-track:/data
+    ports:
+      - "8933:8080"
+    restart: unless-stopped
+
+  dtrack-frontend:
+    image: dependencytrack/frontend:latest
+    container_name: dtrack-frontend
+    depends_on:
+      - dtrack-apiserver
+    environment:
+      - API_BASE_URL=http://${HOST_IP:-localhost}:8933
+    ports:
+      - "8932:8080"
+    restart: unless-stopped
